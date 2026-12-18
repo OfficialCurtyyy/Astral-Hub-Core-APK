@@ -1,0 +1,97 @@
+name: Build Astral Hub
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'astral-hub-src.zip'
+      - '*_Astral_Hub_Core_CurtyyyOfficialOnTikTok.zip'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Unpack project
+        run: |
+          unzip -q astral-hub-src.zip -d src_raw
+          # The zip's one top-level folder (astral-hub/) becomes the actual project root,
+          # whatever it's named, so this doesn't silently break again if that name ever changes.
+          mv "src_raw/$(ls src_raw)" src
+
+      - name: Build APK
+        working-directory: src
+        run: gradle --no-daemon assembleDebug
+
+      - name: Save APK as a build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Astral-Hub-APK
+          path: src/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish APK to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp src/app/build/outputs/apk/debug/app-debug.apk Astral_Hub.apk
+          gh release delete hub-latest --yes --cleanup-tag || true
+          gh release create hub-latest Astral_Hub.apk \
+            --title "Astral Hub (latest build)" \
+            --notes "Astral Hub app: the module, WebUI and overlay in one APK. Download Astral_Hub.apk and install it."
+
+      # ------------------------------------------------------------------
+      # Bundle the just-built APK inside the module zip, so flashing the
+      # module installs the app with no internet needed at flash time.
+      # Looks for a module zip already committed in the repo root, named
+      # like "V7.0_Astral_Hub_Core_CurtyyyOfficialOnTikTok.zip" (upload one
+      # whenever a new module build is delivered). Never touches the
+      # signing key or server secrets - this step only adds one file to a
+      # zip that already exists.
+      # ------------------------------------------------------------------
+      - name: Find the module zip to bundle into
+        id: modzip
+        run: |
+          f=$(ls *_Astral_Hub_Core_CurtyyyOfficialOnTikTok.zip 2>/dev/null | head -n 1)
+          if [ -z "$f" ]; then
+            echo "No module zip (*_Astral_Hub_Core_CurtyyyOfficialOnTikTok.zip) found in the repo root - skipping the bundled release."
+            echo "found=0" >> "$GITHUB_OUTPUT"
+          else
+            echo "Found $f"
+            echo "found=1" >> "$GITHUB_OUTPUT"
+            echo "name=$f" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Bundle the app into a copy of the module zip
+        if: steps.modzip.outputs.found == '1'
+        run: |
+          cp "${{ steps.modzip.outputs.name }}" bundled.zip
+          cp Astral_Hub.apk astral_hub.apk
+          zip -q bundled.zip astral_hub.apk
+
+      - name: Publish module+app bundle to Releases
+        if: steps.modzip.outputs.found == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv bundled.zip "${{ steps.modzip.outputs.name }}"
+          gh release delete module-latest --yes --cleanup-tag || true
+          gh release create module-latest "${{ steps.modzip.outputs.name }}" \
+            --title "Astral Hub Core (module + app bundled)" \
+            --notes "Flash this one. The Astral Hub app is already bundled inside it, so no internet connection is needed at flash time."
